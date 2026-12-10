@@ -6,6 +6,15 @@
   <title>전도종합 계산기</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://unpkg.com/lucide@latest"></script>
+    <!-- 앱 설치(PWA) -->
+    <link rel="manifest" href="/manifest.webmanifest">
+    <meta name="theme-color" content="#3730a3">
+    <link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png">
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-title" content="주차전도종합">
+    <meta name="apple-mobile-web-app-status-bar-style" content="default">
 </head>
 <body class="bg-gray-100 font-sans text-gray-800 min-h-screen p-4 md:p-8">
 
@@ -1128,5 +1137,45 @@
     renderOutput();
     setActiveTab('calculator');
   </script>
+
+    <!-- 앱 설치 버튼 (PWA) -->
+    <button id="pwaInstallBtn" type="button" style="display:none;position:fixed;right:16px;bottom:16px;z-index:9999;align-items:center;gap:6px;padding:10px 16px;border:none;border-radius:9999px;background:#3730a3;color:#fff;font-weight:700;font-size:14px;box-shadow:0 6px 18px rgba(0,0,0,.2);cursor:pointer">
+        <span aria-hidden="true">⬇</span> 앱 설치
+    </button>
+    <div id="pwaIosHint" style="display:none;position:fixed;left:12px;right:12px;bottom:16px;z-index:9999;padding:12px 40px 12px 14px;border-radius:14px;background:#111827;color:#fff;font-size:13px;line-height:1.5;box-shadow:0 6px 18px rgba(0,0,0,.25)">
+        아이폰에서는 Safari 하단의 <b>공유 버튼(□↑)</b> → <b>홈 화면에 추가</b>를 누르면 앱처럼 설치돼요.
+        <button type="button" id="pwaIosClose" aria-label="닫기" style="position:absolute;top:6px;right:8px;background:none;border:none;color:#9ca3af;font-size:20px;cursor:pointer">×</button>
+    </div>
+    <script>
+    (function () {
+        if ('serviceWorker' in navigator) {
+            window.addEventListener('load', function () { navigator.serviceWorker.register('/sw.js').catch(function () {}); });
+        }
+        var standalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+        if (standalone) return;
+        var btn = document.getElementById('pwaInstallBtn');
+        var deferred = null;
+        window.addEventListener('beforeinstallprompt', function (e) {
+            e.preventDefault();
+            deferred = e;
+            btn.style.display = 'inline-flex';
+        });
+        btn.addEventListener('click', function () {
+            if (!deferred) return;
+            deferred.prompt();
+            deferred.userChoice.finally(function () { deferred = null; btn.style.display = 'none'; });
+        });
+        window.addEventListener('appinstalled', function () { btn.style.display = 'none'; });
+        var isIos = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+        var hint = document.getElementById('pwaIosHint');
+        if (isIos && !localStorage.getItem('pwaIosHintClosed')) {
+            hint.style.display = 'block';
+            document.getElementById('pwaIosClose').addEventListener('click', function () {
+                hint.style.display = 'none';
+                localStorage.setItem('pwaIosHintClosed', '1');
+            });
+        }
+    })();
+    </script>
 </body>
 </html>
