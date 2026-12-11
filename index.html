@@ -463,7 +463,7 @@
             <div class="sheet-handle"></div>
             <div style="padding:20px 24px 4px">
                 <div class="card-title">기준 형식</div>
-                <p class="card-sub" style="margin:6px 0 0">올바른 시그널 형식을 넣어 두세요. 구역 순서(전체·전도왕·캠퍼스)를 이 형식대로 맞춰요. 번호는 있어도 없어도 돼요. 이 기기에 저장돼요.</p>
+                <p class="card-sub" style="margin:6px 0 0">올바른 시그널 형식을 넣어 두세요. 동아리별 제목 줄은 그대로 두고, 그 아래 내용을 이 구역 순서(전체·전도왕·캠퍼스)대로 맞춰요. 전도왕이 여러 명이면 동아리마다 가장 큰 값을 고르고, 끊긴 줄·붙은 줄도 알아서 정리해요. 번호는 있어도 없어도 돼요. 이 기기에 저장돼요.</p>
             </div>
             <div style="padding:12px 24px;overflow-y:auto">
                 <textarea id="fmtRefText" rows="8" class="field" style="min-height:180px" placeholder="1.전체&#10;1)단순&#10;2)유효&#10;..."></textarea>
@@ -1202,6 +1202,8 @@
       s = s.replace(/\p{Extended_Pictographic}/gu, ' ');
       s = s.replace(/^\s*(?:(?:\(?\d{1,2}[.)](?!\d)|[①-⑳]|[-–—*•·▪►▶➤>#=~]+|[\[<【])\s*)+/, '');
       s = s.replace(/[\]>】]\s*$/, '');
+      // 줄 가운데 번호: "1)단순 500 2)유효 4" → 번호는 위계 표시일 뿐 값이 아니다
+      s = s.replace(/(^|[\s,/])(?:\(?\d{1,2}\)|\d{1,2}\.(?!\d)|[①-⑳])\s*(?=[가-힣])/g, '$1');
       return s.replace(/\s+/g, ' ').trim();
     }
 
@@ -1241,48 +1243,78 @@
       return { order, labels, sep };
     }
 
+    // 시그널에는 동아리별 보고(예: 🍦투게더 12월 1주차 전도결과🍦)가 여러 개 이어 붙어 있다.
+    // 제목 줄은 그대로 두고, 각 보고 아래 내용만 전체 → 전도왕 → 캠퍼스 형식으로 맞춘다.
+    const sigHasEmoji = s => /\p{Extended_Pictographic}/u.test(s);
+    function sigNewReport(title) {
+      const r = { title, overall: {}, campus: {}, kings: [], seenSec: new Set(), rows: [], notes: [] };
+      SIG_KEYS.forEach(k => { r.overall[k] = 0; r.campus[k] = 0; });
+      return r;
+    }
+
     function normalizeSignal(text, ref) {
       const st = learnSigRef(ref);
-      const data = { overall: {}, campus: {}, kings: [] };
-      SIG_KEYS.forEach(k => { data.overall[k] = 0; data.campus[k] = 0; });
-      let section = 'overall', seen = new Set(), king = null, pending = null;
-      const rows = [];
-      const newKing = () => { king = {}; SIG_KEYS.forEach(k => king[k] = 0); data.kings.push(king); };
+      const reports = [];
+      let rep = null, section = 'overall', seen = new Set(), king = null, pending = null;
+      const startReport = title => { rep = sigNewReport(title); reports.push(rep); section = 'overall'; seen = new Set(); king = null; pending = null; };
+      const newKing = () => { king = {}; SIG_KEYS.forEach(k => king[k] = 0); rep.kings.push(king); };
       const add = (sec, key, v) => {
-        if (sec === 'king') { if (!king) newKing(); king[key] += v; } else data[sec][key] += v;
+        rep.seenSec.add(sec);
+        if (sec === 'king') { if (!king) newKing(); king[key] += v; } else rep[sec][key] += v;
       };
+      const push = row => { if (!rep) startReport(''); rep.rows.push(row); };
 
-      text.replace(/\r/g, '').split('\n').forEach(raw => {
+      // 줄바꿈 정리: 한 줄에 구역이 여러 개 붙어 있으면 구역마다 줄을 나눈다
+      // "1.전체 1)단순 500 2)유효 4 2.전도왕 1)단순 400 …" → 전체 줄 / 전도왕 줄
+      const campusName = (document.getElementById('campusName')?.value || '').trim();
+      const secWord = '(?:전체|전\\s*연령|전도\\s*왕|👑|캠퍼스|대학|충북대' + (campusName ? '|' + campusName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : '') + ')';
+      const splitRe = new RegExp('(\\d[^\\n]*?)\\s+((?:\\(?\\d{1,2}[.)]\\s*|[①-⑳]\\s*)?\\p{Extended_Pictographic}*\\s*' + secWord + ')', 'u');
+      const lines = [];
+      text.replace(/\r/g, '').split('\n').forEach(l => {
+        let rest = l;
+        for (let i = 0; i < 6; i++) {
+          const m = rest.match(splitRe);
+          if (!m || !/(단순|유효|침례|출석)/.test(rest)) break;
+          const cut = m.index + m[1].length;
+          lines.push(rest.slice(0, cut)); rest = rest.slice(cut).trim();
+        }
+        lines.push(rest);
+      });
+
+      lines.forEach(raw => {
         if (!raw.trim()) return;
         const s = sigPrep(raw);
         const notes = new Set();
         const got = [];
-        if (!s) { rows.push({ status: 'skip', orig: raw.trim(), notes: ['꾸밈 줄이라 빠져요'] }); return; }
+        if (!s) { push({ status: 'skip', orig: raw.trim(), notes: ['꾸밈 줄이라 빠져요'] }); return; }
 
-        const keyRe = /(단순|유효|침례|출석)/g;
-        const hits = [...s.matchAll(keyRe)];
-        // 맨 위 제목(예: 투게더 12월 1주차 전도결과)은 숫자를 세지 않는다
-        if (!hits.length && /(전도\s*결과|주\s*차|\d+\s*월)/.test(s) && !/전도\s*왕/.test(s)) {
-          rows.push({ status: 'skip', orig: raw.trim(), notes: ['제목 줄이라 계산에서 빠져요'] });
+        const hits = [...s.matchAll(/(단순|유효|침례|출석)/g)];
+        const sec = hits.length ? sigSectionOf(s.replace(/(단순|유효|침례|출석)\s*왕/g, '')) : sigSectionOf(s);
+        const onlyNum = s.match(/^([\d,.\s+]+)(?:명|회|개|건)?$/);
+
+        // 동아리 보고 제목 → 새 보고 시작 (제목 줄은 그대로 둔다)
+        if (!hits.length && !onlyNum && !/전도\s*왕/.test(s) &&
+            (/(전도\s*결과|주\s*차|\d+\s*월)/.test(s) || (!sec && sigHasEmoji(raw)))) {
+          startReport(raw.trim());
           return;
         }
-        const sec = sigSectionOf(s.replace(/(단순|유효|침례|출석)\s*왕/g, ''));
+        if (!rep) startReport('');
 
-        // 머리말(구역 이름) 줄
+        // 구역 이름 줄
         if (sec && !hits.length) {
           pending = null;
           section = sec; seen = new Set();
+          rep.seenSec.add(sec);
           if (sec === 'king') newKing();
-          const v = /\d/.test(s.replace(/\d+\s*(월|주|차|일|년)/g, '')) ? sigNumbers(s.replace(/\d+\s*(월|주|차|일|년)/g, ''), notes) : null;
+          const rest = s.replace(/\d+\s*(월|주|차|일|년)/g, '');
+          const v = /\d/.test(rest) ? sigNumbers(rest, notes) : null;
           if (v !== null) { add(sec, '단순', v); seen.add('단순'); got.push(['단순', v]); notes.add('항목 이름이 없어 단순으로 봤어요'); }
-          rows.push({ status: notes.size ? 'warn' : 'head', orig: raw.trim(), sec, got, notes: [...notes] });
+          push({ status: notes.size ? 'warn' : 'head', orig: raw.trim(), sec, got, notes: [...notes] });
           return;
         }
-        if (sec) { if (sec !== section) { section = sec; seen = new Set(); if (sec === 'king') newKing(); } }
+        if (sec && sec !== section) { section = sec; seen = new Set(); if (sec === 'king') newKing(); }
 
         if (!hits.length) {
-          // 숫자만 있는 줄 → 현재 구역에서 아직 안 나온 항목 순서대로
-          const onlyNum = s.match(/^([\d,.\s+]+)(?:명|회|개|건)?$/);
           if (onlyNum && pending) {
             // 윗줄에 항목 이름만 있고 숫자가 이 줄에 온 경우: "유효" ↵ "3"
             const v = sigNumbers(onlyNum[1], notes) || 0;
@@ -1291,21 +1323,22 @@
             pending.row.notes.push('숫자는 다음 줄에서 읽었어요');
             if (!pending.row.notes.some(n => n !== '숫자는 다음 줄에서 읽었어요')) pending.row.status = 'ok';
             pending.row.got.forEach(g => { if (g[0] === pending.key) g[1] = v; });
-            rows.push({ status: 'ok', orig: raw.trim(), sec: pending.target, got: [[pending.key, v, pending.target]], notes: [] });
+            push({ status: 'ok', orig: raw.trim(), sec: pending.target, got: [[pending.key, v, pending.target]], notes: [] });
             pending = null;
             return;
           }
           if (onlyNum) {
+            // 숫자만 있는 줄 → 현재 구역에서 아직 안 나온 항목 순서대로
             const key = SIG_KEYS.find(k => !seen.has(k));
             const v = sigNumbers(onlyNum[1], notes);
             if (key && v !== null) {
               seen.add(key); add(section, key, v); got.push([key, v]);
               notes.add(`항목 이름이 없어 순서대로 ${key}(으)로 봤어요`);
-              rows.push({ status: 'warn', orig: raw.trim(), sec: section, got, notes: [...notes] });
+              push({ status: 'warn', orig: raw.trim(), sec: section, got, notes: [...notes] });
               return;
             }
           }
-          rows.push({ status: 'skip', orig: raw.trim(), notes: [/\d/.test(s) ? '제목·설명 줄로 보고 숫자를 세지 않았어요' : '제목·설명 줄이라 계산에서 빠져요'] });
+          push({ status: 'skip', orig: raw.trim(), notes: [/\d/.test(s) ? '설명 줄로 보고 숫자를 세지 않았어요' : '설명 줄이라 계산에서 빠져요'] });
           return;
         }
 
@@ -1322,8 +1355,7 @@
         if (!pairs.length) {
           hits.forEach((h, i) => {
             const isKing = /^\s*왕/.test(segs[i]);
-            const seg = segs[i].replace(/^\s*(?:전도|왕)+/, '');
-            const v = sigNumbers(seg, notes);
+            const v = sigNumbers(segs[i].replace(/^\s*(?:전도|왕)+/, ''), notes);
             if (v === null) notes.add(`${h[1]} 숫자를 찾지 못했어요`);
             pairs.push([h[1], v === null ? 0 : v, isKing]);
           });
@@ -1332,7 +1364,7 @@
         pending = null;
         let missing = null;
         pairs.forEach(([key, v, isKing]) => {
-          let target = isKing ? 'king' : section;
+          const target = isKing ? 'king' : section;
           if (!isKing && seen.has(key)) {
             if (section === 'king') { newKing(); seen = new Set(); notes.add('전도왕이 한 명 더 있어 가장 큰 값을 써요'); }
             else notes.add(`${SIG_NAMES[section]} ${key}이(가) 또 나와서 더했어요`);
@@ -1341,35 +1373,53 @@
           if (isKing && !king) newKing();
           add(target, key, v);
           got.push([key, v, target]);
-          if (pairs.length === 1 && notes.has(`${key} 숫자를 찾지 못했어요`)) missing = { key, target };
+          if (notes.has(`${key} 숫자를 찾지 못했어요`) && key === pairs[pairs.length - 1][0]) missing = { key, target };
         });
         const row = { status: notes.size ? 'warn' : 'ok', orig: raw.trim(), sec: section, got, notes: [...notes] };
-        rows.push(row);
+        push(row);
         if (missing) pending = { ...missing, row };
       });
 
-      // 전도왕은 여러 명이면 항목별 최댓값
-      const kingMax = {};
-      SIG_KEYS.forEach(k => kingMax[k] = data.kings.length ? Math.max(...data.kings.map(x => x[k])) : 0);
-      const vals = { overall: data.overall, king: kingMax, campus: data.campus };
-
-      const out = st.order.map(sec => st.labels[sec] + '\n' + SIG_KEYS.map(k => `${k}${st.sep}${sigRound(vals[sec][k])}`).join('\n')).join('\n\n');
-      return { rows, text: out, vals, order: st.order, labels: st.labels };
+      // 보고별 값 → 기준 형식 글로, 전체 합계(전체·캠퍼스는 더하고 전도왕은 가장 큰 값)
+      const total = { overall: {}, campus: {}, king: {} };
+      SIG_KEYS.forEach(k => { total.overall[k] = 0; total.campus[k] = 0; total.king[k] = 0; });
+      const blocks = [];
+      reports.forEach(r => {
+        const kingMax = {};
+        SIG_KEYS.forEach(k => kingMax[k] = r.kings.length ? Math.max(...r.kings.map(x => x[k])) : 0);
+        r.vals = { overall: r.overall, king: kingMax, campus: r.campus };
+        const hasData = r.rows.some(x => (x.got || []).length || x.status === 'head');
+        if (!hasData) { if (r.title || r.rows.length) blocks.push([r.title, ...r.rows.map(x => x.orig)].filter(Boolean).join('\n')); return; }
+        const missingSecs = st.order.filter(sec => !r.seenSec.has(sec));
+        if (missingSecs.length) r.notes.push(`${missingSecs.map(x => SIG_NAMES[x]).join('·')} 항목이 없어 0으로 채웠어요`);
+        SIG_KEYS.forEach(k => {
+          total.overall[k] += r.overall[k];
+          total.campus[k] += r.campus[k];
+          total.king[k] = Math.max(total.king[k], kingMax[k]);
+        });
+        const body = st.order.map(sec => st.labels[sec] + '\n' + SIG_KEYS.map(k => `${k}${st.sep}${sigRound(r.vals[sec][k])}`).join('\n')).join('\n\n');
+        blocks.push((r.title ? r.title + '\n' : '') + body);
+      });
+      return { reports, text: blocks.join('\n\n'), vals: total, order: st.order, labels: st.labels };
     }
 
     function renderSigPanel(res, mode) {
+      const all = res.reports.flatMap(r => r.rows);
       const c = { ok: 0, warn: 0, skip: 0, head: 0 };
-      res.rows.forEach(r => c[r.status]++);
+      all.forEach(r => c[r.status]++);
+      const nRep = res.reports.filter(r => r.vals && r.rows.some(x => (x.got || []).length)).length;
       const head = mode === 'applied' ? '형식을 맞추고 분석했어요' : '이렇게 읽었어요';
-      document.getElementById('fmtSummary').innerHTML = `${head} · 읽은 줄 ${c.ok + c.warn}` + (c.warn ? ` · <span style="color:#c77800">확인 ${c.warn}</span>` : '') + (c.skip ? ` · 빠진 줄 ${c.skip}` : '');
+      document.getElementById('fmtSummary').innerHTML = `${head} · 보고 ${nRep}개` + (c.warn ? ` · <span style="color:#c77800">확인 ${c.warn}</span>` : '');
       const tagCls = { overall: 't-overall', king: 't-king', campus: 't-campus' };
-      const totals = res.order.map(sec => `
-        <div class="fmt-row fmt-ok" style="background:#fbfcfd">
+      const line = (vals, sec) => SIG_KEYS.map(k => `${k} ${sigRound(vals[sec][k]).toLocaleString('ko-KR')}`).join(' · ');
+      const totals = `<div class="fmt-row" style="background:#fbfcfd;font-size:12.5px;color:#8b95a1;font-weight:700;padding-bottom:4px">합계 (전체·캠퍼스는 더하고, 전도왕은 가장 큰 값)</div>` +
+        res.order.map(sec => `
+        <div class="fmt-row fmt-ok" style="background:#fbfcfd;border-top:0;padding-top:4px">
           <span class="fmt-tag ${tagCls[sec]}" style="flex:none">${sigEsc(res.labels[sec])}</span>
-          <div class="fmt-main" style="font-weight:600">${SIG_KEYS.map(k => `${k} ${sigRound(res.vals[sec][k]).toLocaleString('ko-KR')}`).join(' · ')}</div>
+          <div class="fmt-main" style="font-weight:600">${line(res.vals, sec)}</div>
         </div>`).join('');
       const ico = { ok: '✓', warn: '!', skip: '–', head: '#' };
-      const rows = res.rows.map(r => {
+      const rowHtml = r => {
         const st = r.status === 'head' ? 'ok' : r.status;
         const tags = (r.got || []).map(([k, v, t]) => `<span class="fmt-tag ${tagCls[t || r.sec]}">${sigEsc(res.labels[t || r.sec])} ${k} ${sigRound(v)}</span>`).join('');
         const headTag = r.status === 'head' || (r.status === 'warn' && !(r.got || []).length && r.sec) ? `<span class="fmt-tag ${tagCls[r.sec]}">${sigEsc(res.labels[r.sec])} 시작</span>` : '';
@@ -1380,8 +1430,14 @@
               ${(r.notes || []).map(n => `<div class="fmt-note"${r.status === 'skip' ? ' style="color:#b0b8c1"' : ''}>${sigEsc(n)}</div>`).join('')}
             </div>
           </div>`;
-      }).join('');
-      document.getElementById('fmtList').innerHTML = totals + rows;
+      };
+      const groups = res.reports.map(r => `
+        <div class="fmt-row" style="background:#f2f4f6;border-top:1px solid #e5e8eb;display:block">
+          <div style="font-weight:700">${sigEsc(r.title || '(제목 없는 보고)')}</div>
+          ${r.vals && r.rows.some(x => (x.got || []).length) ? `<div style="font-size:12.5px;color:#4e5968;margin-top:2px">${res.order.map(sec => `${sigEsc(res.labels[sec])} ${line(r.vals, sec)}`).join('<br>')}</div>` : ''}
+          ${r.notes.map(n => `<div class="fmt-note">${sigEsc(n)}</div>`).join('')}
+        </div>` + r.rows.map(rowHtml).join('')).join('');
+      document.getElementById('fmtList').innerHTML = totals + groups;
       document.getElementById('fmtApply').classList.toggle('hidden', mode === 'applied');
       document.getElementById('fmtUndo').classList.toggle('hidden', !(mode === 'applied' && sigUndoText !== null));
       document.getElementById('fmtPanel').classList.remove('hidden');
@@ -1418,12 +1474,24 @@
     document.getElementById('inputText').addEventListener('input', () => { sigUndoText = null; });
 
     // [자동 분석하기]를 누르면 먼저 형식을 맞춘 뒤 분석한다 (아래 원래 분석 로직보다 먼저 실행됨)
-    document.getElementById('btnParse').addEventListener('click', () => {
+    // 동아리별 제목을 남긴 채 분석해야 하므로, 예전 분석기 대신 여기서 바로 합계를 넣는다
+    document.getElementById('btnParse').addEventListener('click', e => {
+      e.stopImmediatePropagation();
       if (!document.getElementById('inputText').value.trim()) return;
       const keepUndo = sigUndoText;
-      runSigFormat('applied');
+      const res = runSigFormat('applied');
       if (keepUndo !== null && sigUndoText === null) sigUndoText = keepUndo;
       document.getElementById('fmtUndo').classList.toggle('hidden', sigUndoText === null);
+      const o = { ...res.vals.overall }, cp = { ...res.vals.campus }, kg = { ...res.vals.king };
+      // 예전 분석기와 같은 보정: 침례가 전체에만 있으면 캠퍼스·전도왕에도 같은 값
+      if (kg.침례 === 0 && o.침례 > 0) kg.침례 = o.침례;
+      if (cp.침례 === 0 && o.침례 > 0) cp.침례 = o.침례;
+      SIG_KEYS.forEach(k => {
+        setVal('res_overall_' + k, String(sigRound(o[k])));
+        setVal('res_campus_' + k, String(Math.round(cp[k])));
+        setVal('res_king_' + k, String(sigRound(kg[k])));
+      });
+      scheduleSave();
     });
 
     // 기준 형식 시트
@@ -1441,7 +1509,6 @@
       fmtSheet.classList.add('hidden');
       showToast('기준 형식을 저장했어요');
     });
-
 
     // 파싱 (분석) 로직
     document.getElementById('btnParse').addEventListener('click', () => {
