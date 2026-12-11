@@ -463,7 +463,7 @@
             <div class="sheet-handle"></div>
             <div style="padding:20px 24px 4px">
                 <div class="card-title">기준 형식</div>
-                <p class="card-sub" style="margin:6px 0 0">올바른 시그널 형식을 넣어 두세요. 동아리별 제목 줄은 그대로 두고, 그 아래 내용을 이 구역 순서(전체·전도왕·캠퍼스)대로 맞춰요. 전도왕이 여러 명이면 동아리마다 가장 큰 값을 고르고, 끊긴 줄·붙은 줄도 알아서 정리해요. 번호는 있어도 없어도 돼요. 이 기기에 저장돼요.</p>
+                <p class="card-sub" style="margin:6px 0 0">올바른 시그널 형식을 넣어 두세요. 동아리별 제목 줄은 그대로 두고, 그 아래 내용을 이 구역 순서(전체·전도왕·캠퍼스)대로 맞춰요. 전도왕이 여러 명이면 동아리마다 가장 큰 값을 골라요. 번호는 있어도 없어도 돼요. 이 기기에 저장돼요.</p>
             </div>
             <div style="padding:12px 24px;overflow-y:auto">
                 <textarea id="fmtRefText" rows="8" class="field" style="min-height:180px" placeholder="1.전체&#10;1)단순&#10;2)유효&#10;..."></textarea>
@@ -1264,24 +1264,7 @@
       };
       const push = row => { if (!rep) startReport(''); rep.rows.push(row); };
 
-      // 줄바꿈 정리: 한 줄에 구역이 여러 개 붙어 있으면 구역마다 줄을 나눈다
-      // "1.전체 1)단순 500 2)유효 4 2.전도왕 1)단순 400 …" → 전체 줄 / 전도왕 줄
-      const campusName = (document.getElementById('campusName')?.value || '').trim();
-      const secWord = '(?:전체|전\\s*연령|전도\\s*왕|👑|캠퍼스|대학|충북대' + (campusName ? '|' + campusName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : '') + ')';
-      const splitRe = new RegExp('(\\d[^\\n]*?)\\s+((?:\\(?\\d{1,2}[.)]\\s*|[①-⑳]\\s*)?\\p{Extended_Pictographic}*\\s*' + secWord + ')', 'u');
-      const lines = [];
-      text.replace(/\r/g, '').split('\n').forEach(l => {
-        let rest = l;
-        for (let i = 0; i < 6; i++) {
-          const m = rest.match(splitRe);
-          if (!m || !/(단순|유효|침례|출석)/.test(rest)) break;
-          const cut = m.index + m[1].length;
-          lines.push(rest.slice(0, cut)); rest = rest.slice(cut).trim();
-        }
-        lines.push(rest);
-      });
-
-      lines.forEach(raw => {
+      text.replace(/\r/g, '').split('\n').forEach(raw => {
         if (!raw.trim()) return;
         const s = sigPrep(raw);
         const notes = new Set();
@@ -1373,7 +1356,7 @@
           if (isKing && !king) newKing();
           add(target, key, v);
           got.push([key, v, target]);
-          if (notes.has(`${key} 숫자를 찾지 못했어요`) && key === pairs[pairs.length - 1][0]) missing = { key, target };
+          if (pairs.length === 1 && notes.has(`${key} 숫자를 찾지 못했어요`)) missing = { key, target };
         });
         const row = { status: notes.size ? 'warn' : 'ok', orig: raw.trim(), sec: section, got, notes: [...notes] };
         push(row);
