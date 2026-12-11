@@ -1283,7 +1283,7 @@
         if ('serviceWorker' in navigator) {
             window.addEventListener('load', function () { navigator.serviceWorker.register('/sw.js').catch(function () {}); });
         }
-        var standalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+        var standalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true || window.self !== window.top; // 통합 앱 안에서는 설치 안내 숨김
         if (standalone) return;
         var btn = document.getElementById('pwaInstallBtn');
         var deferred = null;
