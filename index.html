@@ -1210,7 +1210,7 @@
     // 구역 머리말 찾기: 전체 / 전도왕 / 캠퍼스
     function sigSectionOf(s) {
       const campus = (document.getElementById('campusName')?.value || '').trim();
-      if (/전도\s*왕|👑/.test(s)) return 'king';
+      if (/전도\s*(왕|킹)|👑|(^|[\s(])왕([\s:)]|$)/.test(s)) return 'king';
       if (/캠퍼스|대학|충북대|소속/.test(s) || (campus && s.includes(campus))) return 'campus';
       if (/전체|전\s*연령|총\s*계|합\s*계|총\s*합/.test(s)) return 'overall';
       return null;
@@ -1256,7 +1256,8 @@
       const st = learnSigRef(ref);
       const reports = [];
       let rep = null, section = 'overall', seen = new Set(), king = null, pending = null;
-      const startReport = title => { rep = sigNewReport(title); reports.push(rep); section = 'overall'; seen = new Set(); king = null; pending = null; };
+      let kingRun = null; // '단순왕'처럼 왕이 붙은 줄이 나온 뒤의 상태 { first: 처음 나온 항목, seen: 나온 항목들 }
+      const startReport = title => { rep = sigNewReport(title); reports.push(rep); section = 'overall'; seen = new Set(); king = null; pending = null; kingRun = null; };
       const newKing = () => { king = {}; SIG_KEYS.forEach(k => king[k] = 0); rep.kings.push(king); };
       const add = (sec, key, v) => {
         rep.seenSec.add(sec);
@@ -1272,11 +1273,18 @@
         if (!s) { push({ status: 'skip', orig: raw.trim(), notes: ['꾸밈 줄이라 빠져요'] }); return; }
 
         const hits = [...s.matchAll(/(단순|유효|침례|출석)/g)];
-        const sec = hits.length ? sigSectionOf(s.replace(/(단순|유효|침례|출석)\s*왕/g, '')) : sigSectionOf(s);
+        let sec = sigSectionOf(hits.length ? s.replace(/(단순|유효|침례|출석)\s*\(?왕\)?/g, '') : s);
+        if (raw.includes('👑') && !/전도\s*결과|주\s*차/.test(s)) sec = 'king';
+        // 전도왕 바로 아래의 "홍길동(충북대)" 같은 줄은 캠퍼스 시작이 아니라 전도왕의 소속이다
+        if (sec === 'campus' && section === 'king' && !seen.size) {
+          const name = (document.getElementById('campusName')?.value || '').trim();
+          const rest = (name ? s.split(name).join('') : s).replace(/(단순|유효|침례|출석).*$/, '').replace(/캠퍼스|소속|충북대|대학교?|전도|결과|현황|합계|[^가-힣A-Za-z]/g, '').replace(/^교$/, '');
+          if (rest) sec = null;
+        }
         const onlyNum = s.match(/^([\d,.\s+]+)(?:명|회|개|건)?$/);
 
         // 동아리 보고 제목 → 새 보고 시작 (제목 줄은 그대로 둔다)
-        if (!hits.length && !onlyNum && !/전도\s*왕/.test(s) &&
+        if (!hits.length && !onlyNum && sec !== 'king' &&
             (/(전도\s*결과|주\s*차|\d+\s*월)/.test(s) || (!sec && sigHasEmoji(raw)))) {
           startReport(raw.trim());
           return;
@@ -1286,7 +1294,7 @@
         // 구역 이름 줄
         if (sec && !hits.length) {
           pending = null;
-          section = sec; seen = new Set();
+          section = sec; seen = new Set(); kingRun = null;
           rep.seenSec.add(sec);
           if (sec === 'king') newKing();
           const rest = s.replace(/\d+\s*(월|주|차|일|년)/g, '');
@@ -1295,7 +1303,7 @@
           push({ status: notes.size ? 'warn' : 'head', orig: raw.trim(), sec, got, notes: [...notes] });
           return;
         }
-        if (sec && sec !== section) { section = sec; seen = new Set(); if (sec === 'king') newKing(); }
+        if (sec && sec !== section) { section = sec; seen = new Set(); kingRun = null; if (sec === 'king') newKing(); }
 
         if (!hits.length) {
           if (onlyNum && pending) {
@@ -1337,8 +1345,8 @@
         }
         if (!pairs.length) {
           hits.forEach((h, i) => {
-            const isKing = /^\s*왕/.test(segs[i]);
-            const v = sigNumbers(segs[i].replace(/^\s*(?:전도|왕)+/, ''), notes);
+            const isKing = /^\s*\(?왕/.test(segs[i]);
+            const v = sigNumbers(segs[i].replace(/^\s*\(?(?:전도|왕)+\)?/, ''), notes);
             if (v === null) notes.add(`${h[1]} 숫자를 찾지 못했어요`);
             pairs.push([h[1], v === null ? 0 : v, isKing]);
           });
@@ -1347,6 +1355,16 @@
         pending = null;
         let missing = null;
         pairs.forEach(([key, v, isKing]) => {
+          if (section === 'king') isKing = false; // 이미 전도왕 구역이면 왕이 붙든 안 붙든 같다
+          if (isKing) {
+            if (kingRun && kingRun.seen.has(key)) { newKing(); kingRun = null; notes.add('전도왕이 한 명 더 있어 가장 큰 값을 써요'); }
+            kingRun = kingRun || { first: key, seen: new Set() };
+            kingRun.seen.add(key);
+          } else if (kingRun && !kingRun.seen.has(key) && (seen.has(key) || !seen.has(kingRun.first))) {
+            // 단순왕 ↵ 유효 ↵ …: 앞 구역의 유효는 이미 나왔으므로 '왕'이 빠진 전도왕 값이다
+            isKing = true; kingRun.seen.add(key);
+            notes.add("'왕'이 안 붙었지만 전도왕 값으로 봤어요");
+          }
           const target = isKing ? 'king' : section;
           if (!isKing && seen.has(key)) {
             if (section === 'king') { newKing(); seen = new Set(); notes.add('전도왕이 한 명 더 있어 가장 큰 값을 써요'); }
